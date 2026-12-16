@@ -713,9 +713,42 @@ def NegativityOfDensityMatrix(rho, qubits, small):
     #display(array_to_latex(rho))
     norm = np.linalg.norm(rho, ord="nuc")
     #negativity = (norm - 1)/(2**small-1)
-    negativity = (norm - 1)/(2)
+    negativity = (norm - 1)/(2)    
+    return negativity
 
+def partial_transpose(rho, n, subsystems):
+
+    dims = [2]*n
+    rho_tensor = rho.reshape(dims + dims)
+
+    axes = list(range(2*n))
     
+    for i in subsystems:
+        axes[i], axes[i+n] = axes[i+n], axes[i]
+    rho_pt = rho_tensor.transpose(axes)
+
+    return rho_pt.reshape(2**n, 2**n)
+
+
+def NewNegativityLSE(lse, rho, qubits, shots):
+    M = len(ValoresSubQubits)-1
+    d_tilde = 1
+    d = 2**sum(ValoresSubQubits)
+    delta = 0.001
+    for ii in range(M):
+        d_tilde = d_tilde * (2**ValoresSubQubits[ii+1]-0.5)
+    #print(shots)
+    tau = np.sqrt((8*(2**M)*d_tilde*np.log(d/delta))/(3*shots))
+
+    #rho = rho.partial_transpose(qubits)
+    #rho = rho.data
+    lse = partial_transpose(lse, QubitsN, qubits)
+    #print(np.linalg.eigvals(lse),tau)
+    eigens = -np.linalg.eigvals(lse) - tau
+    negativity = 0
+    for ii in range(len(eigens)):
+        negativity += max(0, eigens[ii])
+    #epsilon = np.linalg.norm(np.subtract(rho, lse), ord=2)
     return negativity
 
 def ParallelStates(qq):
@@ -804,11 +837,11 @@ def ParallelStates(qq):
         #    densityMatrix = standardMUBTomography(probs_dicts, QubitsN, mubs)
         #else:
             #densityMatrix = TomographyMUBS(BasesLimpias,ValoresSubQubits,probs_dicts)
-        densityMatrix = DensityResonstructionMSystemsMubs(BasesLimpias,ValoresSubQubits,probs_dicts)
+        lse = DensityResonstructionMSystemsMubs(BasesLimpias,ValoresSubQubits,probs_dicts)
 
         #print(ValoresSubQubits)
     
-        densityMatrix = ProyectForPositiveEigenValues(densityMatrix)
+        densityMatrix = ProyectForPositiveEigenValues(lse)
         state = np.reshape(densityMatrix,(2**QubitsN,2**QubitsN))
         densityMatrix = DensityMatrix(densityMatrix)
         state = DensityMatrix(state)
@@ -835,8 +868,8 @@ def ParallelStates(qq):
         job = sampler.run( tomo , shots=tiros/forshots )
         probs_dicts = job.result().quasi_dists
 
-        densityMatrix = DensityResonstructionMSystemsMubs(BasesLimpias,ValoresSubQubits,probs_dicts)
-        densityMatrix = ProyectForPositiveEigenValues(densityMatrix)
+        lse = DensityResonstructionMSystemsMubs(BasesLimpias,ValoresSubQubits,probs_dicts)
+        densityMatrix = ProyectForPositiveEigenValues(lse)
         state = np.reshape(densityMatrix,(2**QubitsN,2**QubitsN))
         densityMatrix = DensityMatrix(densityMatrix)
         state = DensityMatrix(state)
@@ -851,11 +884,15 @@ def ParallelStates(qq):
     #print(listForPartialTranspose, ValoresSubQubits, qc)
     tn = (NegativityOfDensityMatrix(densityMatrixTheory,listForPartialTranspose, ValoresSubQubits[-1]))
     n = (NegativityOfDensityMatrix(densityMatrix,listForPartialTranspose, ValoresSubQubits[-1])) 
+    new_negativity = NewNegativityLSE(lse,densityMatrixTheory, listForPartialTranspose, tiros)
+    
+    #print(new_negativity)
+    
     ##Reemplaza el theory por el theory_state
     F = (state_fidelity(state, densityMatrixTheory, validate=False))
     e2 = (np.linalg.norm(np.subtract(densityMatrixTheory,state),2)**2)
     enu = (np.linalg.norm(np.subtract(densityMatrixTheory, state), ord="nuc")**2)   #CUADRADO, SI VAS A ACAMBIARLO ACTUALIZA ESTA LINEA Y COMENTARIO
-    return tn,n,F,e2,enu
+    return tn,n,F,e2,enu, new_negativity
     
 # BASIC GATES
 I = np.array([[1,0],[0,1]], dtype=complex)
@@ -898,6 +935,8 @@ stored_theory_negativity = []
 stored_negativity = []
 stored_negativity_std = []
 stored_shots = []
+stored_new_negativities = []
+stored_new_negativities_std = []
 
 def integer_partitions(n, max_value=None):
     if max_value is None:
@@ -962,7 +1001,7 @@ shotsperWholeSystem = args.shots
 NumberOfStates = args.states
 cores = args.cores
 
-print(qubitsCombinations,shotsperWholeSystem,NumberOfStates)
+print(qubitsCombinations,shotsperWholeSystem,NumberOfStates, lambda_noise)
 
 
 matrix_nucnorm = np.zeros((len(qubitsCombinations), len(shotsperWholeSystem))) #Trace Norm
@@ -1094,7 +1133,7 @@ for bb in range(len(qubitsCombinations)):
         Fidelidades = [r[2] for r in resultados_tomo]
         error2 = [r[3] for r in resultados_tomo]
         errornuc = [r[4] for r in resultados_tomo]
-    
+        newnegatividad = [r[5] for r in resultados_tomo] 
     
     
             
@@ -1131,6 +1170,8 @@ for bb in range(len(qubitsCombinations)):
         negatividades_para_std.append(np.abs(theory_negativity[nn]-negatividades[nn])) ##No tiene el cuadrado
 
     stored_negativity_std.append(np.std(negatividades_para_std))
+    stored_new_negativities.append(sum(newnegatividad)/len(newnegatividad))
+    stored_new_negativities_std.append(np.std(newnegatividad))
 
 matrix_nuc_std = matrix_nuc_std.T
 matrix_inf_std = matrix_inf_std.T
@@ -1156,3 +1197,5 @@ with open("distributed_tomography_data.txt", "w") as f:
     f.write(f"matrix_nucnorm = {matrix_nucnorm.tolist()}\n")
     f.write(f"matrix_nuc_std = {matrix_nuc_std.tolist()}\n")
     f.write(f"stored_negativity_std = {stored_negativity_std}\n")
+    f.write(f"stored_new_negativities = {stored_new_negativities}\n")
+    f.write(f"stored_new_negativities_std = {stored_new_negativities_std}\n")
